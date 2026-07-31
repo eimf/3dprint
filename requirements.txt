@@ -1,0 +1,30 @@
+# Image to STL Pipeline Dependencies
+# Install: pip install -r requirements.txt
+
+# Core
+numpy>=1.24.0
+pillow>=10.0.0
+scipy>=1.10.0
+
+# Depth Estimation (AI)
+torch>=2.0.0
+transformers>=4.35.0
+
+# Mesh Generation & STL Export
+trimesh>=4.0.0
+
+# Optional: Alternative mesh tools
+# numpy-stl>=3.0.0      # lightweight STL I/O
+# open3d>=0.17.0        # point cloud workflows
+# stl_tools>=0.3.0      # one-liner heightmap→STL
+
+# Optional: Advanced depth models
+# diffusers>=0.25.0     # for Marigold
+# accelerate>=0.25.0    # for Marigold
+
+# Optional: Image processing
+# opencv-python>=4.8.0  # edge detection, bilateral filter
+# scikit-image>=0.21.0  # advanced image processing
+
+# Optional: Mesh processing
+# pymeshlab>=2023.12    # mesh repair, decimation, Poisson reconstruction
