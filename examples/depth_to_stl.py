@@ -60,19 +60,19 @@ def depth_to_mesh_relief(
 
     h, w = depth.shape
 
-    # Subsample if too large
-    step = max(1, max(h, w) // max_vertices)
-    depth_s = depth[::step, ::step]
-    h2, w2 = depth_s.shape
-    print(f"Mesh grid: {w2}×{h2} ({w2*h2} vertices, ~{2*(w2-1)*(h2-1)} faces)")
+    if min(h, w, max_vertices) < 2:
+        raise ValueError("A mesh requires at least two samples per axis")
 
-    # Physical dimensions
-    scale_x = width_mm / w2
-    scale_y = width_mm * (h2 / w2) / h2
-    height_mm = width_mm * (h2 / w2)
+    # Keep both edges when reducing the grid, including the last pixel.
+    ratio = min(1.0, max_vertices / max(h, w))
+    h2, w2 = max(2, round(h * ratio)), max(2, round(w * ratio))
+    rows = np.linspace(0, h - 1, h2).round().astype(int)
+    cols = np.linspace(0, w - 1, w2).round().astype(int)
+    depth_s = depth[np.ix_(rows, cols)]
 
-    # Create top surface vertices
-    x, y = np.meshgrid(np.arange(w2) * scale_x, np.arange(h2) * scale_y)
+    # Grid vertices include both endpoints of each physical dimension.
+    height_mm = width_mm * h / w
+    x, y = np.meshgrid(np.linspace(0, width_mm, w2), np.linspace(0, height_mm, h2))
     z_top = depth_s * max_depth_mm + base_mm
 
     top_verts = np.column_stack([x.ravel(), y.ravel(), z_top.ravel()])
@@ -90,49 +90,49 @@ def depth_to_mesh_relief(
     for row in range(h2 - 1):
         for col in range(w2 - 1):
             i = row * w2 + col
-            faces.append([i, i + w2, i + 1])
-            faces.append([i + 1, i + w2, i + w2 + 1])
+            faces.append([i, i + 1, i + w2])
+            faces.append([i + 1, i + w2 + 1, i + w2])
 
     # Bottom surface faces (normal pointing down — reversed winding)
     for row in range(h2 - 1):
         for col in range(w2 - 1):
             i = row * w2 + col + n_top
-            faces.append([i, i + 1, i + w2])
-            faces.append([i + 1, i + w2 + 1, i + w2])
+            faces.append([i, i + w2, i + 1])
+            faces.append([i + 1, i + w2, i + w2 + 1])
 
     # Side walls — connect edges of top and bottom surfaces
     # Left edge (col=0)
     for row in range(h2 - 1):
         t0, t1 = row * w2, (row + 1) * w2
         b0, b1 = t0 + n_top, t1 + n_top
-        faces.append([t0, b0, t1])
-        faces.append([t1, b0, b1])
+        faces.append([t0, t1, b0])
+        faces.append([t1, b1, b0])
 
     # Right edge (col=w2-1)
     for row in range(h2 - 1):
         t0, t1 = row * w2 + (w2 - 1), (row + 1) * w2 + (w2 - 1)
         b0, b1 = t0 + n_top, t1 + n_top
-        faces.append([t0, t1, b0])
-        faces.append([t1, b1, b0])
+        faces.append([t0, b0, t1])
+        faces.append([t1, b0, b1])
 
     # Top edge (row=0)
     for col in range(w2 - 1):
         t0, t1 = col, col + 1
         b0, b1 = t0 + n_top, t1 + n_top
-        faces.append([t0, t1, b0])
-        faces.append([t1, b1, b0])
+        faces.append([t0, b0, t1])
+        faces.append([t1, b0, b1])
 
     # Bottom edge (row=h2-1)
     for col in range(w2 - 1):
         t0, t1 = (h2 - 1) * w2 + col, (h2 - 1) * w2 + col + 1
         b0, b1 = t0 + n_top, t1 + n_top
-        faces.append([t0, b0, t1])
-        faces.append([t1, b0, b1])
+        faces.append([t0, t1, b0])
+        faces.append([t1, b1, b0])
 
     mesh = trimesh.Trimesh(vertices=vertices, faces=np.array(faces))
 
     print(f"Mesh: {len(mesh.vertices)} vertices, {len(mesh.faces)} faces")
-    print(f"Physical size: {width_mm:.1f} × {height_mm:.1f} × {max_depth_mm + base_mm:.1f} mm")
+    print(f"Physical size: {width_mm:.1f} × {height_mm:.1f} × {z_top.max():.1f} mm")
     print(f"Watertight: {mesh.is_watertight}")
 
     return mesh
@@ -146,84 +146,17 @@ def depth_to_mesh_lithophane(
     max_vertices: int = 500,
 ):
     """Convert image to lithophane mesh (brightness → thickness, inverted)."""
-    import trimesh
+    with Image.open(image_path) as image:
+        gray = np.asarray(image.convert("L"), dtype=np.float32)
 
-    # Load as grayscale
-    img = np.array(Image.open(image_path).convert("L"), dtype=np.float32)
-    h, w = img.shape
-
-    # Subsample
-    step = max(1, max(h, w) // max_vertices)
-    img_s = img[::step, ::step]
-    h2, w2 = img_s.shape
-
-    # Invert: white (255) → thin, black (0) → thick
-    thickness = min_thickness_mm + (max_thickness_mm - min_thickness_mm) * (1.0 - img_s / 255.0)
-
-    print(f"Lithophane grid: {w2}×{h2}")
-    print(f"Thickness range: {min_thickness_mm}-{max_thickness_mm}mm")
-
-    # Use the same mesh builder as relief but with thickness as Z
-    depth_normalized = (thickness - thickness.min()) / (thickness.max() - thickness.min())
-    max_depth = max_thickness_mm - min_thickness_mm
-
-    # Build mesh using the relief function with 0 base (lithophane has min_thickness as base)
-    scale_x = width_mm / w2
-    scale_y = width_mm * (h2 / w2) / h2
-
-    x, y = np.meshgrid(np.arange(w2) * scale_x, np.arange(h2) * scale_y)
-    z_top = thickness
-
-    top_verts = np.column_stack([x.ravel(), y.ravel(), z_top.ravel()])
-    bot_verts = np.column_stack([x.ravel(), y.ravel(), np.zeros(w2 * h2)])
-
-    n_top = len(top_verts)
-    vertices = np.vstack([top_verts, bot_verts])
-
-    faces = []
-
-    # Top surface
-    for row in range(h2 - 1):
-        for col in range(w2 - 1):
-            i = row * w2 + col
-            faces.append([i, i + w2, i + 1])
-            faces.append([i + 1, i + w2, i + w2 + 1])
-
-    # Bottom surface
-    for row in range(h2 - 1):
-        for col in range(w2 - 1):
-            i = row * w2 + col + n_top
-            faces.append([i, i + 1, i + w2])
-            faces.append([i + 1, i + w2 + 1, i + w2])
-
-    # Side walls
-    for row in range(h2 - 1):
-        t0, t1 = row * w2, (row + 1) * w2
-        b0, b1 = t0 + n_top, t1 + n_top
-        faces.append([t0, b0, t1])
-        faces.append([t1, b0, b1])
-    for row in range(h2 - 1):
-        t0, t1 = row * w2 + (w2 - 1), (row + 1) * w2 + (w2 - 1)
-        b0, b1 = t0 + n_top, t1 + n_top
-        faces.append([t0, t1, b0])
-        faces.append([t1, b1, b0])
-    for col in range(w2 - 1):
-        t0, t1 = col, col + 1
-        b0, b1 = t0 + n_top, t1 + n_top
-        faces.append([t0, t1, b0])
-        faces.append([t1, b1, b0])
-    for col in range(w2 - 1):
-        t0, t1 = (h2 - 1) * w2 + col, (h2 - 1) * w2 + col + 1
-        b0, b1 = t0 + n_top, t1 + n_top
-        faces.append([t0, b0, t1])
-        faces.append([t1, b0, b1])
-
-    mesh = trimesh.Trimesh(vertices=vertices, faces=np.array(faces))
-    height_mm = width_mm * (h2 / w2)
-    print(f"Physical size: {width_mm:.1f} × {height_mm:.1f} × {max_thickness_mm:.1f} mm")
-    print(f"Watertight: {mesh.is_watertight}")
-
-    return mesh
+    # White is the minimum thickness and black the maximum, even for flat images.
+    return depth_to_mesh_relief(
+        1.0 - gray / 255.0,
+        width_mm=width_mm,
+        max_depth_mm=max_thickness_mm - min_thickness_mm,
+        base_mm=min_thickness_mm,
+        max_vertices=max_vertices,
+    )
 
 
 def main():
